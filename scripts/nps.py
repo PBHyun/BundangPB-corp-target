@@ -25,20 +25,53 @@ DOWNLOAD = "https://www.data.go.kr/cmm/cmm/fileDownload.do"
 UA = {"User-Agent": "Mozilla/5.0 (corp-prospects)"}
 
 
+PK = "15083277"
+RESOLVE = "https://www.data.go.kr/tcs/dss/selectFileDataDownload.do"
+
+
+def resolve_url(s: requests.Session) -> str:
+    """포털 JS와 같은 순서: 상세페이지 → uddi 키 → atchFileId 조회 → 다운로드 URL."""
+    r = s.get(PAGE, timeout=60)
+    print(f"[nps] 상세페이지 HTTP {r.status_code}, {len(r.text):,}자")
+    r.raise_for_status()
+    page = r.text
+    m = re.search(r"(FILE_[0-9A-Z]{8,})", page)
+    if m:  # 예전 구조: 페이지에 파일 ID가 바로 있음
+        return f"{DOWNLOAD}?atchFileId={m.group(1)}&fileDetailSn=1"
+    m = re.search(r"fn_fileDataDown\(\s*'" + PK + r"'\s*,\s*'(uddi:[^']+)'", page) \
+        or re.search(r"(uddi:[0-9a-fA-F\-]{20,})", page)
+    if not m:
+        print("[nps] 페이지 일부:", re.sub(r"\s+", " ", page)[:600])
+        sys.exit("다운로드 키(uddi)를 찾지 못했습니다. 포털 구조가 바뀐 것 같습니다. "
+                 "NPS_CSV_URL 시크릿에 직접 다운로드 주소를 넣어주세요.")
+    uddi = m.group(1)
+    fields = {"publicDataPk": PK, "publicDataDetailPk": uddi, "atchFileId": "",
+              "fileDetailSn": "1", "publicDataTyCode": "PR0051"}
+    j = None
+    for method in ("post", "get"):
+        try:
+            rr = s.post(RESOLVE, data=fields, timeout=60) if method == "post" \
+                else s.get(RESOLVE, params=fields, timeout=60)
+            j = rr.json()
+            if j.get("atchFileId"):
+                break
+            print(f"[nps] 파일 조회({method}) 응답: {str(j)[:300]}")
+        except ValueError:
+            print(f"[nps] 파일 조회({method}) JSON 아님: HTTP {rr.status_code} {rr.text[:200]}")
+    if not j or not j.get("atchFileId"):
+        sys.exit("파일 ID 조회에 실패했습니다(포털 응답 이상). 로그를 확인해 주세요.")
+    return f"{DOWNLOAD}?atchFileId={j['atchFileId']}&fileDetailSn={j.get('fileDetailSn') or 1}"
+
+
 def download() -> Path:
     if os.environ.get("NPS_CSV_PATH"):
         return Path(os.environ["NPS_CSV_PATH"])
-    url = os.environ.get("NPS_CSV_URL")
-    if not url:
-        page = requests.get(PAGE, headers=UA, timeout=60).text
-        m = re.search(r"(FILE_[0-9A-Z]{8,})", page)
-        if not m:
-            sys.exit("국민연금 파일 ID를 찾지 못했습니다. 포털 구조가 바뀐 것 같습니다. "
-                     "NPS_CSV_URL 시크릿에 직접 다운로드 주소를 넣어주세요.")
-        url = f"{DOWNLOAD}?atchFileId={m.group(1)}&fileDetailSn=1"
+    s = requests.Session()
+    s.headers.update({**UA, "Referer": PAGE, "Accept-Language": "ko-KR,ko;q=0.9"})
+    url = os.environ.get("NPS_CSV_URL") or resolve_url(s)
     print(f"[nps] 다운로드: {url}")
     WORK.mkdir(exist_ok=True)
-    with requests.get(url, headers=UA, timeout=600, stream=True) as r:
+    with s.get(url, timeout=900, stream=True) as r:
         r.raise_for_status()
         with open(CSV_CACHE, "wb") as f:
             for chunk in r.iter_content(1 << 20):
@@ -46,7 +79,16 @@ def download() -> Path:
     size = CSV_CACHE.stat().st_size
     print(f"[nps] {size/1e6:.0f}MB 저장")
     if size < 1_000_000:
+        print("[nps] 응답 일부:", CSV_CACHE.read_bytes()[:300])
         sys.exit("받은 파일이 너무 작습니다(포털 응답 이상).")
+    head = CSV_CACHE.read_bytes()[:2]
+    if head == b"PK":  # zip이면 안의 csv를 꺼낸다
+        import zipfile
+        with zipfile.ZipFile(CSV_CACHE) as z:
+            name = next(n for n in z.namelist() if n.lower().endswith(".csv"))
+            data = z.read(name)
+        CSV_CACHE.write_bytes(data)
+        print(f"[nps] zip 해제: {name}")
     return CSV_CACHE
 
 
