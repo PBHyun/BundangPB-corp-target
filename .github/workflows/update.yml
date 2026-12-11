@@ -1,0 +1,69 @@
+name: 법인 타깃 데이터 갱신
+
+on:
+  schedule:
+    - cron: "37 20 * * 0"   # 매주 월요일 05:37 (KST)
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["site/index.html", "scripts/**", ".github/workflows/**"]
+
+permissions:
+  contents: read
+  pages: write
+id-token: <redacted>
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements.txt
+
+      - name: DART 캐시 복원
+        uses: actions/cache@v4
+        with:
+          path: work/cache
+          key: dart-cache-${{ github.run_id }}
+          restore-keys: dart-cache-
+
+      - name: 국민연금 사업장 수집·필터
+        env:
+          NPS_CSV_URL: ${{ secrets.NPS_CSV_URL }}
+        run: python scripts/nps.py
+
+      - name: DART 매칭·재무·주석
+        env:
+DART_API_KEY: <redacted>
+        run: python scripts/dart.py
+
+      - name: 점수·암호화
+        env:
+PAGE_PASSWORD: <redacted>
+MEMO_TOKEN: <redacted>
+        run: python scripts/build.py
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
