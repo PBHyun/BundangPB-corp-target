@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
   pages: write
-id-token: <redacted>
+  id-token: write
 
 concurrency:
   group: pages
@@ -44,13 +44,13 @@ jobs:
 
       - name: DART 매칭·재무·주석
         env:
-DART_API_KEY: <redacted>
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
         run: python scripts/dart.py
 
       - name: 점수·암호화
         env:
-PAGE_PASSWORD: <redacted>
-MEMO_TOKEN: <redacted>
+          PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
+          MEMO_TOKEN: ${{ secrets.MEMO_TOKEN }}
         run: python scripts/build.py
 
       - uses: actions/configure-pages@v5
